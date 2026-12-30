@@ -12,7 +12,7 @@
         #messages { flex-grow: 1; overflow-y: auto; padding: 20px; color: #dcddde; }
         .message { margin-bottom: 15px; }
         .message .user { font-weight: bold; color: #fff; }
-        .message .text { margin-left: 10px; }
+        .message .text { margin-left: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
         .server-msg { font-style: italic; color: #8e9297; text-align: center; }
         #chat-form { display: flex; padding: 20px; background: #40444b; }
         #message_input { flex-grow: 1; padding: 10px; border: none; border-radius: 5px; background: #484c52; color: white; }
@@ -30,7 +30,8 @@
         <div id="room-selection">
             <div class="form-group">
                 <label for="room_code">Código de Sala:</label>
-                <input type="text" id="room_code" placeholder="Código HEX de 8 chars">
+                <input type="text" id="room_code" placeholder="6 hex, por ejemplo 3FA09C" maxlength="6" autocomplete="off">
+                <button type="button" onclick="codigoAlAzar()" style="margin-top:5px">Código al azar</button>
             </div>
             <div class="form-group">
                 <label for="password">Contraseña:</label>
@@ -68,6 +69,11 @@
         let isGroup = false;
         let clave = '';  // solo en memoria, para volver a entrar si se cae la conexión
 
+        function codigoAlAzar() {
+            const n = crypto.getRandomValues(new Uint8Array(3));
+            document.getElementById('room_code').value = Array.from(n, x => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+        }
+
         function aviso(texto) {
             const item = document.createElement('div');
             item.className = 'message server-msg';
@@ -84,6 +90,7 @@
                 document.getElementById('chat-form').style.display = ok ? 'flex' : 'none';
                 document.getElementById('private-chat-notice').style.display = ok && !isGroup ? 'block' : 'none';
                 document.getElementById('group-chat-notice').style.display = ok && isGroup ? 'block' : 'none';
+                if (ok && r.nueva) aviso('Sala nueva: por ahora estás solo. Comparte el código y la contraseña.');
                 if (!ok) aviso((r && r.error) || 'No se pudo entrar.');
             });
         }
@@ -93,8 +100,8 @@
         });
 
         function joinChat() {
-            const roomCode = document.getElementById('room_code').value.trim();
-            const password = document.getElementById('password').value.trim();
+            const roomCode = document.getElementById('room_code').value.trim().toUpperCase();
+            const password = document.getElementById('password').value;
             isGroup = document.getElementById('is_group_chat').checked;
             
             if (!roomCode || !password) {
@@ -102,9 +109,6 @@
                 return;
             }
 
-            if (currentRoom) {
-                socket.emit('leave', { 'room': currentRoom, 'is_group': isGroup });
-            }
             
             document.getElementById('messages').innerHTML = ''; // Limpiar chat
             entrar(roomCode, password);
@@ -134,7 +138,12 @@
                  item.style.color = 'red';
                  item.textContent = data.msg;
             } else {
-                item.innerHTML = `<span class="user">${data.user}:</span><span class="text">${data.msg}</span>`;
+                for (const [clase, valor] of [['user', data.user + ':'], ['text', data.texto]]) {
+                    const parte = document.createElement('span');
+                    parte.className = clase;
+                    parte.textContent = valor;  // nunca innerHTML: esto lo escribe otra persona
+                    item.appendChild(parte);
+                }
             }
             
             messages.appendChild(item);

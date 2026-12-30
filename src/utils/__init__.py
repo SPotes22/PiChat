@@ -7,10 +7,8 @@ from .security import (
 )
 
 from .input_sanitizer import (
-    sanitize_input,
     sanitize_filename,
-    sanitize_message,
-    sanitize_room_code
+    sanitize_message
 )
 
 __all__ = [
@@ -18,8 +16,6 @@ __all__ = [
     'setup_brute_force_protection', 
     'increment_failed_attempt',
     'reset_failed_attempts',
-    'sanitize_input',
     'sanitize_filename',
-    'sanitize_message',
-    'sanitize_room_code'
+    'sanitize_message'
 ]

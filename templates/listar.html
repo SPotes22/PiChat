@@ -11,7 +11,7 @@
         .content { flex-grow: 1; padding: 20px; background: #f8f9fa; }
         ul { list-style: none; padding: 0; }
         li { background: white; margin-bottom: 10px; padding: 15px; border-radius: 5px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); display: flex; justify-content: space-between; align-items: center; }
-        .actions a { margin-left: 10px; text-decoration: none; padding: 5px 10px; border-radius: 3px; }
+        .actions a, .actions button { border: 0; font: inherit; cursor: pointer; margin-left: 10px; text-decoration: none; padding: 5px 10px; border-radius: 3px; }
         .download { background: #28a745; color: white; }
         .delete { background: #dc3545; color: white; }
     </style>
@@ -33,9 +33,9 @@
             <li>
                 <span>{{ archivo }}</span>
                 <div class="actions">
-                    <a href="/descargar/{{ archivo }}" class="download">Descargar</a>
+                    <a href="{{ url_for('descargar', nombre=archivo) }}" class="download">Descargar</a>
                     {% if current_user.rol == 'administrator' %}
-                    <a href="/eliminar/{{ archivo }}" class="delete" onclick="return confirm('¿Estás seguro?')">Eliminar</a>
+                    <form method="post" action="{{ url_for('eliminar', nombre=archivo) }}" style="display:inline" onsubmit="return confirm('¿Estás seguro?')"><button class="delete">Eliminar</button></form>
                     {% endif %}
                 </div>
             </li>

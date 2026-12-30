@@ -1,21 +1,17 @@
 '''
-PiChat - Chat Corporativo - VERSIÓN HÍBRIDA FUNCIONAL
+PiChat - Chat Corporativo
 Copyright (C) 2025 Santiago Potes Giraldo
 '''
 import os
 import json
-'''
-PiChat - Chat Corporativo - VERSIÓN HÍBRIDA FUNCIONAL
-Copyright (C) 2025 Santiago Potes Giraldo
-'''
-import os
-import json
+import secrets
 from datetime import datetime
 from argon2 import PasswordHasher
+from dotenv import load_dotenv
 from src.services.logger_service import AdvancedLogger
-from src.services.salas import NoEntra, Salas
+from src.services.salas import NoEntra, Salas, codigo_valido
 from flask import (
-    Flask, request, jsonify, redirect, url_for,
+    Flask, request, redirect, url_for,
     send_from_directory, render_template
 )
 from flask_socketio import SocketIO, join_room, leave_room, send
@@ -36,18 +32,12 @@ from src.utils.security import (
     setup_brute_force_protection
 )
 from src.utils.input_sanitizer import (
-    sanitize_input, sanitize_filename, 
-    sanitize_message, sanitize_room_code
+    sanitize_filename, sanitize_message
 )
-# Añadir esto al principio del archivo, después de los imports
-print("=== DEBUG ENVIRONMENT ===")
-print(f"USERS_JSON_LAST exists: {'USERS_JSON_LAST' in os.environ}")
-print(f"USERS_JSON_LAST length: {len(os.getenv('USERS_JSON_LAST', ''))}")
-print(f"USERS_JSON_LAST value: {os.getenv('USERS_JSON_LAST', 'EMPTY')[:100]}...")  # Primeros 100 chars
-print("=========================")
+load_dotenv()  # lee .env si existe; ver env.example
 
 # --- CONFIGURACIÓN INICIAL ---
-UPLOAD_FOLDER = './cuarentena'
+UPLOAD_FOLDER = os.path.abspath('./cuarentena')
 app = Flask(__name__)
 
 # ✅ LIMITER INICIALIZADO PRIMERO (IMPORTANTE!)
@@ -59,21 +49,20 @@ limiter = Limiter(
     strategy="moving-window"
 )
 
-# ✅ CORS CONFIGURADO SEGURO
-CORS(app, origins=[
-    "http://localhost:3000",
-    "https://tudominio.com", 
-    os.getenv("ALLOWED_ORIGINS", "http://localhost:8080")
-], supports_credentials=True)
+# Otras páginas solo pueden llamar si están en ALLOWED_ORIGINS; sin eso, solo la propia
+ORIGENES = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+if ORIGENES:
+    CORS(app, origins=ORIGENES, supports_credentials=True)
 
-socketio = SocketIO(app, 
-    cors_allowed_origins="*",
+socketio = SocketIO(app,
+    cors_allowed_origins=ORIGENES or None,
     async_mode='threading',
-    logger=True,
+    logger=False,
     engineio_logger=False
 )
 
-app.secret_key = os.environ.get("SECRET_KEY", "a-very-secret-key-for-dev")
+# Sin SECRET_KEY se usa una al azar: las sesiones se cierran al reiniciar, pero nadie puede fabricarlas
+app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 ph = PasswordHasher()
 
 # ✅ LOGGER MEJORADO
@@ -99,136 +88,28 @@ print("Configuración de seguridad inicial completada ...")
 # --- CARPETA UPLOADS ---
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
-# --- CONFIGURACIÓN DE USUARIOS DEMO - CORREGIDA ---
-def load_users_from_env_base():
-    """Cargar usuarios desde variable de entorno JSON - VERSIÓN CORREGIDA"""
-    users_json = os.getenv("USERS_JSON_LAST", "[]")
-    
-    try:
-        users_list = json.loads(users_json)
-        users_dict = {}
-        
-        for user in users_list:
-            username = user.get('username')
-            password = user.get('password')
-            role = user.get('role', 'usuario')
-            
-            if username and password:
-                users_dict[username] = {
-                    "password": ph.hash(password),  # ✅ Hashear la contraseña
-                    "role": role,
-                    "failed_attempts": 0,
-                    "last_attempt": None
-                }
-        
-        print(f"✅ Usuarios convertidos desde JSON: {list(users_dict.keys())}")
-        return users_dict
-        
-    except Exception as e:
-        print(f"❌ Error cargando usuarios JSON: {e}")
-        # Fallback a usuarios básicos
-        users_dict = {
-            "admin": {
-                "password": ph.hash(os.getenv("ADMIN_PASS", "admin123")),
-                "role": "administrator",
-                "failed_attempts": 0,
-                "last_attempt": None
-            },
-            "cliente": {
-                "password": ph.hash(os.getenv("CLIENT_PASS", "cliente123")),
-                "role": "cliente", 
-                "failed_attempts": 0,
-                "last_attempt": None
-            },
-            "usuario": {
-                "password": ph.hash(os.getenv("USR_PASS", "usuario123")),
-                "role": "usuario",
-                "failed_attempts": 0, 
-                "last_attempt": None
-            }
-        }
-        print(f"✅ Usuarios por defecto cargados: {list(users_dict.keys())}")
-        return users_dict
-
+# --- USUARIOS ---
 def load_users_from_env():
-    """Cargar usuarios desde variable de entorno JSON - CON FALLBACK DE EMERGENCIA"""
-    users_json = os.getenv("USERS_JSON_LAST", "[]")
-    
-    print(f"🔍 DEBUG: Raw USERS_JSON_LAST = {users_json}")
-    
+    """USERS_JSON_LAST: [{"username", "password", "role"}]. Si no está, crea los tres de base con las claves de
+    ADMIN_PASS, CLIENT_PASS y USR_PASS; la que falte se inventa y se muestra una sola vez al arrancar."""
     try:
-        users_list = json.loads(users_json)
-        users_dict = {}
-        
-        for user in users_list:
-            username = user.get('username')
-            password = user.get('password')
-            role = user.get('role', 'usuario')
-            
-            if username and password:
-                users_dict[username] = {
-                    "password": ph.hash(password),
-                    "role": role,
-                    "failed_attempts": 0,
-                    "last_attempt": None
-                }
-        
-        # ✅ FALLBACK DE EMERGENCIA SI NO HAY USUARIOS
-        if not users_dict:
-            print("⚠️  No users found in JSON, creating emergency users...")
-            users_dict = {
-                "admin": {
-                    "password": ph.hash("admin123"),
-                    "role": "administrator",
-                    "failed_attempts": 0,
-                    "last_attempt": None
-                },
-                "cliente": {
-                    "password": ph.hash("cliente123"),
-                    "role": "cliente", 
-                    "failed_attempts": 0,
-                    "last_attempt": None
-                },
-                "usuario": {
-                    "password": ph.hash("usuario123"),
-                    "role": "usuario",
-                    "failed_attempts": 0, 
-                    "last_attempt": None
-                },
-                # ✅ AÑADIR USUARIOS DE TU LISTA MANUALMENTE
-                "arachne": {
-                    "password": ph.hash("Um4.PqN+_?7s"),
-                    "role": "admin",
-                    "failed_attempts": 0,
-                    "last_attempt": None
-                },
-                "demo1": {
-                    "password": ph.hash("demo1pass"),
-                    "role": "usuario",
-                    "failed_attempts": 0,
-                    "last_attempt": None
-                }
-            }
-        
-        print(f"✅ Usuarios finales cargados: {list(users_dict.keys())}")
-        return users_dict
-        
-    except Exception as e:
-        print(f"❌ Error cargando usuarios JSON: {e}")
-        # Fallback más robusto
-        users_dict = {
-            "admin": {"password": ph.hash("admin123"), "role": "administrator", "failed_attempts": 0, "last_attempt": None},
-            "usuario": {"password": ph.hash("usuario123"), "role": "usuario", "failed_attempts": 0, "last_attempt": None},
-            "arachne": {"password": ph.hash("Um4.PqN+_?7s"), "role": "admin", "failed_attempts": 0, "last_attempt": None}
-        }
-        print(f"✅ Usuarios de emergencia cargados: {list(users_dict.keys())}")
-        return users_dict
+        lista = [(u["username"], u["password"], u.get("role", "usuario"))
+                 for u in json.loads(os.getenv("USERS_JSON_LAST") or "[]")]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        raise SystemExit("USERS_JSON_LAST está mal escrito: revisa el JSON.") from None
+    if not lista:
+        for nombre, rol, variable in (("admin", "administrator", "ADMIN_PASS"), ("cliente", "cliente", "CLIENT_PASS"),
+                                      ("usuario", "usuario", "USR_PASS")):
+            clave = os.getenv(variable)
+            if not clave:
+                clave = secrets.token_urlsafe(9)
+                print(f"Clave de {nombre} para esta vez: {clave}  (fíjala con {variable})")
+            lista.append((nombre, clave, rol))
+    return {n: {"password": ph.hash(c), "role": r, "failed_attempts": 0, "last_attempt": None} for n, c, r in lista}
 
 
 # --- USUARIOS CARGADOS CORRECTAMENTE ---
 users = load_users_from_env()
-
-print(f"✅ Total de usuarios cargados: {len(users)}")
 
 # ✅ CONFIGURAR PROTECCIÓN FUERZA BRUTA (MÓDULO FUNCIONAL)
 setup_brute_force_protection(users)
@@ -369,6 +250,9 @@ def subir():
         filename = sanitize_filename(archivo.filename)
         safe_filename = secure_filename(filename)
         
+        if not safe_filename:
+            return 'Ese nombre de archivo no sirve', 400
+
         archivo.save(os.path.join(app.config['UPLOAD_FOLDER'], safe_filename))
 
         logger.log_archivo(
@@ -412,7 +296,7 @@ def descargar(nombre):
     )
     return send_from_directory(UPLOAD_FOLDER, safe_filename, as_attachment=True)
 
-@app.route('/eliminar/<nombre>')
+@app.route('/eliminar/<nombre>', methods=['POST'])
 @login_required
 @limiter.limit("3 per minute")
 def eliminar(nombre):
@@ -436,34 +320,6 @@ def eliminar(nombre):
         pass
     return redirect(url_for('listar'))
 
-@app.route('/emergency-setup')
-def emergency_setup():
-    """Ruta temporal para crear usuarios de emergencia"""
-    global users
-    
-    # Crear usuarios manualmente
-    emergency_users = {
-        "admin": {"password": ph.hash("admin123"), "role": "administrator"},
-        "usuario": {"password": ph.hash("usuario123"), "role": "usuario"},
-        "arachne": {"password": ph.hash("Um4.PqN+_?7s"), "role": "admin"},
-        "demo1": {"password": ph.hash("demo1pass"), "role": "usuario"}
-    }
-    
-    # Actualizar el diccionario global
-    for username, data in emergency_users.items():
-        users[username] = {
-            "password": data["password"],
-            "role": data["role"],
-            "failed_attempts": 0,
-            "last_attempt": None
-        }
-    
-    return jsonify({
-        "message": "Usuarios de emergencia creados",
-        "users": list(users.keys())
-    })
-
-
 @app.route('/chat')
 @login_required
 def chat():
@@ -483,8 +339,13 @@ def texto(data, campo):
     return valor if isinstance(valor, str) else ''
 
 def codigo_sala(data):
-    crudo = texto(data, 'room').strip()
-    return sanitize_room_code(crudo) if crudo else ''
+    return texto(data, 'room').strip().upper()
+
+def sacar(conexion, usuario, menos=None):
+    for sala in salas.salir(conexion, menos=menos):
+        leave_room(sala, sid=conexion, namespace='/')
+        send({'msg': f"👋 {usuario} ha salido.", 'user': 'Servidor'}, to=sala)
+        logger.log_chat(usuario=usuario, accion='LEAVE_ROOM', sala=sala, tamano_mensaje=0)
 
 @socketio.on('connect')
 def handle_connect():
@@ -499,10 +360,11 @@ def handle_connect():
 
 @socketio.on('disconnect')
 def handle_disconnect():
-    for sala in salas.salir(request.sid):
-        send({'msg': f"👋 {current_user.get_id() or 'Alguien'} ha salido.", 'user': 'Servidor'}, to=sala)
+    usuario = current_user.id if current_user.is_authenticated else 'unknown'
+    for sala in salas.salir(request.sid, espera=True):
+        send({'msg': f"👋 {usuario} ha salido.", 'user': 'Servidor'}, to=sala)
     logger.log_chat(
-        usuario=current_user.id if current_user.is_authenticated else 'unknown',
+        usuario=usuario,
         accion='SOCKET_DISCONNECT',
         sala='system',
         tamano_mensaje=0
@@ -510,7 +372,7 @@ def handle_disconnect():
 
 @socketio.on('join')
 def on_join(data):
-    """Entra con código y clave. Responde {'ok': bool, 'error': str} a quien llamó."""
+    """Entra con código y clave; si el código no existe, crea la sala. Responde {'ok', 'nueva'} o {'ok', 'error'}."""
     if not current_user.is_authenticated:
         return {'ok': False, 'error': 'Primero entra con tu usuario.'}
 
@@ -521,16 +383,18 @@ def on_join(data):
         clave = texto(data, 'password')
         if len(clave) > 200:
             raise NoEntra('La contraseña es demasiado larga.')
-        salas.entrar(room_code, clave, username, request.sid)
+        nueva = salas.entrar(room_code, clave, username, request.sid)
     except NoEntra as e:
+        sacar(request.sid, username)  # la página ya dejó la sala anterior
         logger.log_chat(
             usuario=username,
             accion='JOIN_DENIED',
-            sala=room_code,
+            sala=room_code if codigo_valido(room_code) else '',
             tamano_mensaje=0
         )
         return {'ok': False, 'error': str(e)}
 
+    sacar(request.sid, username, menos=room_code)  # se está en una sala a la vez
     join_room(room_code)
     send({'msg': f"👋 {username} se ha unido.", 'user': 'Servidor'}, to=room_code)
     
@@ -540,21 +404,12 @@ def on_join(data):
         sala=room_code,
         tamano_mensaje=0
     )
-    return {'ok': True}
+    return {'ok': True, 'nueva': nueva}
 
 @socketio.on('leave')
 def on_leave(data):
-    room = codigo_sala(data)
-    if not current_user.is_authenticated or not salas.salir(request.sid, room):
-        return
-    leave_room(room)
-    send({'msg': f"👋 {current_user.id} ha salido.", 'user': 'Servidor'}, to=room)
-    logger.log_chat(
-        usuario=current_user.id,
-        accion='LEAVE_ROOM',
-        sala=room,
-        tamano_mensaje=0
-    )
+    if current_user.is_authenticated:
+        sacar(request.sid, current_user.id)
 
 @socketio.on('message')
 def handle_message(data):
@@ -571,8 +426,9 @@ def handle_message(data):
     if not msg.strip() or not salas.esta(room, request.sid):
         return
     
+    # Va sin escapar, en 'texto': la página lo muestra con textContent, que nunca lo ejecuta
     send({
-        'msg': msg, 
+        'texto': msg, 
         'user': username, 
         'timestamp': datetime.now().isoformat()
     }, to=room)
