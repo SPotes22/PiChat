@@ -74,10 +74,10 @@
             document.getElementById('room_code').value = Array.from(n, x => x.toString(16).padStart(2, '0')).join('').toUpperCase();
         }
 
-        function aviso(texto) {
+        function aviso(texto, color = 'red') {
             const item = document.createElement('div');
             item.className = 'message server-msg';
-            item.style.color = 'red';
+            item.style.color = color;
             item.textContent = texto;
             document.getElementById('messages').appendChild(item);
         }
@@ -90,7 +90,7 @@
                 document.getElementById('chat-form').style.display = ok ? 'flex' : 'none';
                 document.getElementById('private-chat-notice').style.display = ok && !isGroup ? 'block' : 'none';
                 document.getElementById('group-chat-notice').style.display = ok && isGroup ? 'block' : 'none';
-                if (ok && r.nueva) aviso('Sala nueva: por ahora estás solo. Comparte el código y la contraseña.');
+                if (ok && r.nueva) aviso('Sala nueva: por ahora estás solo. Comparte el código y la contraseña.', '');
                 if (!ok) aviso((r && r.error) || 'No se pudo entrar.');
             });
         }
