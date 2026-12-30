@@ -13,6 +13,7 @@ import json
 from datetime import datetime
 from argon2 import PasswordHasher
 from src.services.logger_service import AdvancedLogger
+from src.services.salas import NoEntra, Salas
 from flask import (
     Flask, request, jsonify, redirect, url_for,
     send_from_directory, render_template
@@ -475,9 +476,15 @@ def chat():
     return render_template('chat.html', current_user=current_user)
 
 # --- SOCKET.IO MEJORADO CON MÓDULOS ---
-chat_rooms = {}
-room_attempts = {}
-verified_sessions = {}
+salas = Salas(ph)
+
+def texto(data, campo):
+    valor = data.get(campo) if isinstance(data, dict) else None
+    return valor if isinstance(valor, str) else ''
+
+def codigo_sala(data):
+    crudo = texto(data, 'room').strip()
+    return sanitize_room_code(crudo) if crudo else ''
 
 @socketio.on('connect')
 def handle_connect():
@@ -492,6 +499,8 @@ def handle_connect():
 
 @socketio.on('disconnect')
 def handle_disconnect():
+    for sala in salas.salir(request.sid):
+        send({'msg': f"👋 {current_user.get_id() or 'Alguien'} ha salido.", 'user': 'Servidor'}, to=sala)
     logger.log_chat(
         usuario=current_user.id if current_user.is_authenticated else 'unknown',
         accion='SOCKET_DISCONNECT',
@@ -501,18 +510,27 @@ def handle_disconnect():
 
 @socketio.on('join')
 def on_join(data):
-    """✅ JOIN CON SANITIZACIÓN MODULAR"""
+    """Entra con código y clave. Responde {'ok': bool, 'error': str} a quien llamó."""
     if not current_user.is_authenticated:
-        return
-    
+        return {'ok': False, 'error': 'Primero entra con tu usuario.'}
+
     username = current_user.id
-    # ✅ SANITIZACIÓN MODULAR
-    room_code = sanitize_room_code(data.get('room', ''))
-    password = data.get('password', '')[:100]
-    client_id = request.sid
-    
-    # ... (resto del código igual pero usando room_code sanitizado)
-    
+    room_code = codigo_sala(data)
+    try:
+        # Sin recortar: una clave larga recortada aceptaría otras parecidas
+        clave = texto(data, 'password')
+        if len(clave) > 200:
+            raise NoEntra('La contraseña es demasiado larga.')
+        salas.entrar(room_code, clave, username, request.sid)
+    except NoEntra as e:
+        logger.log_chat(
+            usuario=username,
+            accion='JOIN_DENIED',
+            sala=room_code,
+            tamano_mensaje=0
+        )
+        return {'ok': False, 'error': str(e)}
+
     join_room(room_code)
     send({'msg': f"👋 {username} se ha unido.", 'user': 'Servidor'}, to=room_code)
     
@@ -520,6 +538,21 @@ def on_join(data):
         usuario=username,
         accion='JOIN_ROOM',
         sala=room_code,
+        tamano_mensaje=0
+    )
+    return {'ok': True}
+
+@socketio.on('leave')
+def on_leave(data):
+    room = codigo_sala(data)
+    if not current_user.is_authenticated or not salas.salir(request.sid, room):
+        return
+    leave_room(room)
+    send({'msg': f"👋 {current_user.id} ha salido.", 'user': 'Servidor'}, to=room)
+    logger.log_chat(
+        usuario=current_user.id,
+        accion='LEAVE_ROOM',
+        sala=room,
         tamano_mensaje=0
     )
 
@@ -530,11 +563,12 @@ def handle_message(data):
         return
     
     username = current_user.id
-    room = sanitize_room_code(data.get('room', ''))
+    room = codigo_sala(data)
     # ✅ SANITIZACIÓN MODULAR
-    msg = sanitize_message(data.get('msg', ''))
+    msg = sanitize_message(texto(data, 'msg'))
     
-    if not room or not msg.strip():
+    # Solo escribe quien entró a la sala con la clave
+    if not msg.strip() or not salas.esta(room, request.sid):
         return
     
     send({

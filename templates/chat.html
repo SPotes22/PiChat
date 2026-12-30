@@ -66,6 +66,31 @@
         const socket = io();
         let currentRoom = null;
         let isGroup = false;
+        let clave = '';  // solo en memoria, para volver a entrar si se cae la conexión
+
+        function aviso(texto) {
+            const item = document.createElement('div');
+            item.className = 'message server-msg';
+            item.style.color = 'red';
+            item.textContent = texto;
+            document.getElementById('messages').appendChild(item);
+        }
+
+        function entrar(roomCode, password) {
+            socket.emit('join', { 'room': roomCode, 'password': password, 'is_group': isGroup }, function(r) {
+                const ok = !!(r && r.ok);
+                currentRoom = ok ? roomCode : null;
+                clave = ok ? password : '';
+                document.getElementById('chat-form').style.display = ok ? 'flex' : 'none';
+                document.getElementById('private-chat-notice').style.display = ok && !isGroup ? 'block' : 'none';
+                document.getElementById('group-chat-notice').style.display = ok && isGroup ? 'block' : 'none';
+                if (!ok) aviso((r && r.error) || 'No se pudo entrar.');
+            });
+        }
+
+        socket.on('connect', function() {
+            if (currentRoom) entrar(currentRoom, clave);
+        });
 
         function joinChat() {
             const roomCode = document.getElementById('room_code').value.trim();
@@ -81,15 +106,8 @@
                 socket.emit('leave', { 'room': currentRoom, 'is_group': isGroup });
             }
             
-            currentRoom = roomCode;
             document.getElementById('messages').innerHTML = ''; // Limpiar chat
-            socket.emit('join', { 'room': currentRoom, 'password': password, 'is_group': isGroup });
-
-            document.getElementById('chat-form').style.display = 'flex';
-            
-            // Mostrar el aviso correspondiente
-            document.getElementById('private-chat-notice').style.display = isGroup ? 'none' : 'block';
-            document.getElementById('group-chat-notice').style.display = isGroup ? 'block' : 'none';
+            entrar(roomCode, password);
         }
 
         document.getElementById('chat-form').addEventListener('submit', function(e) {
